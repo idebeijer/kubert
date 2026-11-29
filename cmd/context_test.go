@@ -415,13 +415,16 @@ func TestContextOptions_Run_PreviousContext(t *testing.T) {
 	shellLauncherCalled := false
 
 	setupTestXDGDataHome(t)
+	t.Setenv(kubert.ShellActiveEnvVar, "")
 
 	sm, err := state.NewManager()
 	if err != nil {
 		t.Fatalf("Failed to create state manager: %v", err)
 	}
 
-	_ = sm.SetLastContext("previous-cluster")
+	if err := sm.RecordContextSwitch("", "previous-cluster"); err != nil {
+		t.Fatalf("RecordContextSwitch: %v", err)
+	}
 
 	o := &ContextOptions{
 		Out:    &buf,
@@ -1154,5 +1157,136 @@ func TestContextOptions_Run_RestoresLastNamespace_Nested(t *testing.T) {
 	}
 	if gotNamespace != "my-namespace" {
 		t.Errorf("TempFileWriter received namespace %q, want %q", gotNamespace, "my-namespace")
+	}
+}
+
+func TestContextOptions_Run_PreviousContext_InPlaceToggle(t *testing.T) {
+	setupTestXDGDataHome(t)
+	sm, err := state.NewManager()
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	srcPath := filepath.Join(t.TempDir(), "source.yaml")
+	srcCfg := api.NewConfig()
+	srcCfg.Clusters["cluster-a"] = &api.Cluster{Server: "https://a.example.com"}
+	srcCfg.Clusters["cluster-b"] = &api.Cluster{Server: "https://b.example.com"}
+	srcCfg.AuthInfos["user-a"] = &api.AuthInfo{Token: "token-a"}
+	srcCfg.AuthInfos["user-b"] = &api.AuthInfo{Token: "token-b"}
+	srcCfg.Contexts["ctx-a"] = &api.Context{Cluster: "cluster-a", AuthInfo: "user-a"}
+	srcCfg.Contexts["ctx-b"] = &api.Context{Cluster: "cluster-b", AuthInfo: "user-b"}
+	if err := clientcmd.WriteToFile(*srcCfg, srcPath); err != nil {
+		t.Fatalf("WriteToFile source: %v", err)
+	}
+
+	activeFile, cleanup, err := createTempKubeconfigFile(srcPath, "ctx-a", "")
+	if err != nil {
+		t.Fatalf("createTempKubeconfigFile: %v", err)
+	}
+	defer cleanup()
+
+	if err := sm.RecordContextSwitch("", "ctx-a"); err != nil {
+		t.Fatalf("RecordContextSwitch: %v", err)
+	}
+
+	t.Setenv(kubert.ShellActiveEnvVar, "1")
+	t.Setenv(kubert.ShellKubeconfigEnvVar, activeFile.Name())
+
+	runCtx := func(arg string) error {
+		o := &ContextOptions{
+			Out:    &bytes.Buffer{},
+			ErrOut: &bytes.Buffer{},
+			Args:   []string{arg},
+			Config: config.Config{},
+			ContextLoader: func() ([]kubeconfig.Context, error) {
+				return []kubeconfig.Context{
+					{Name: "ctx-a", FilePath: srcPath},
+					{Name: "ctx-b", FilePath: srcPath},
+				}, nil
+			},
+			StateManager:  func() (*state.Manager, error) { return sm, nil },
+			IsInteractive: func() bool { return false },
+			InPlaceWriter: writeContextToExistingFile,
+		}
+		return o.Run()
+	}
+
+	readCurrent := func() string {
+		t.Helper()
+		cfg, err := clientcmd.LoadFromFile(activeFile.Name())
+		if err != nil {
+			t.Fatalf("LoadFromFile: %v", err)
+		}
+		return cfg.CurrentContext
+	}
+
+	if err := runCtx("-"); err == nil || !strings.Contains(err.Error(), "no previous context") {
+		t.Fatalf("expected no previous context error before first switch, got: %v", err)
+	}
+
+	if err := runCtx("ctx-b"); err != nil {
+		t.Fatalf("switch to ctx-b: %v", err)
+	}
+	if got := readCurrent(); got != "ctx-b" {
+		t.Fatalf("current context = %q, want %q", got, "ctx-b")
+	}
+
+	if err := runCtx("-"); err != nil {
+		t.Fatalf("first ctx -: %v", err)
+	}
+	if got := readCurrent(); got != "ctx-a" {
+		t.Fatalf("after first ctx -, current context = %q, want %q", got, "ctx-a")
+	}
+
+	if err := runCtx("-"); err != nil {
+		t.Fatalf("second ctx -: %v", err)
+	}
+	if got := readCurrent(); got != "ctx-b" {
+		t.Fatalf("after second ctx -, current context = %q, want %q", got, "ctx-b")
+	}
+}
+
+func TestContextOptions_Run_PreviousContext_NestedRecordsFrom(t *testing.T) {
+	setupTestXDGDataHome(t)
+	sm, err := state.NewManager()
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if err := sm.RecordContextSwitch("", "ctx-a"); err != nil {
+		t.Fatalf("RecordContextSwitch: %v", err)
+	}
+
+	t.Setenv(kubert.ShellActiveEnvVar, "1")
+
+	o := &ContextOptions{
+		Out:    &bytes.Buffer{},
+		ErrOut: &bytes.Buffer{},
+		Args:   []string{"ctx-b"},
+		Nested: true,
+		Config: config.Config{},
+		ContextLoader: func() ([]kubeconfig.Context, error) {
+			return []kubeconfig.Context{
+				{Name: "ctx-b", FilePath: "/tmp/config"},
+			}, nil
+		},
+		StateManager:   func() (*state.Manager, error) { return sm, nil },
+		IsInteractive:  func() bool { return false },
+		CurrentContext: func() string { return "ctx-a" },
+		ShellLauncher:  func(_, _, _ string, _ config.Config) error { return nil },
+		TempFileWriter: func(_, _, _ string) (*os.File, func(), error) {
+			f, err := os.CreateTemp("", "test-*.yaml")
+			if err != nil {
+				return nil, nil, err
+			}
+			return f, func() { _ = os.Remove(f.Name()) }, nil
+		},
+	}
+
+	if err := o.Run(); err != nil {
+		t.Fatalf("Run(): %v", err)
+	}
+
+	if got, ok := sm.PreviousContext("ctx-b"); !ok || got != "ctx-a" {
+		t.Errorf("PreviousContext(\"ctx-b\") = (%q, %v), want (\"ctx-a\", true)", got, ok)
 	}
 }

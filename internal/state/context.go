@@ -178,16 +178,30 @@ func (m *Manager) SetLastNamespaceWithContextCreation(context, namespace string)
 	})
 }
 
-func (m *Manager) GetLastContext() (string, bool) {
+// PreviousContext returns the target for `kubert ctx -`, skipping current.
+func (m *Manager) PreviousContext(current string) (string, bool) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
-	return m.state.LastContext, m.state.LastContext != ""
+	if m.state.LastContext != "" && m.state.LastContext != current {
+		return m.state.LastContext, true
+	}
+	if m.state.PreviousContext != "" && m.state.PreviousContext != current {
+		return m.state.PreviousContext, true
+	}
+	return "", false
 }
 
-func (m *Manager) SetLastContext(context string) error {
+// RecordContextSwitch records a switch into to, preserving from (or the prior LastContext) as PreviousContext.
+func (m *Manager) RecordContextSwitch(from, to string) error {
 	return m.withLock(func() error {
-		m.state.LastContext = context
+		switch {
+		case from != "" && from != to:
+			m.state.PreviousContext = from
+		case m.state.LastContext != "" && m.state.LastContext != to:
+			m.state.PreviousContext = m.state.LastContext
+		}
+		m.state.LastContext = to
 		return m.saveState()
 	})
 }
