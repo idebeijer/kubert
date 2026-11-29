@@ -157,7 +157,7 @@ func (o *ContextOptions) Run() error {
 	slog.Debug("Created a new kubeconfig with the specified context", "tempKubeconfig", tempKubeconfig.Name())
 
 	if err := sm.RecordContextSwitch(currentContext, selectedContextName); err != nil {
-		slog.Warn("Failed to save last context", "error", err)
+		slog.Warn("Failed to record context switch", "error", err)
 	}
 
 	return o.ShellLauncher(tempKubeconfig.Name(), selectedContext.FilePath, selectedContextName, o.Config)
@@ -235,7 +235,7 @@ func (o *ContextOptions) switchContextInPlace(sm *state.Manager, currentContext,
 	}
 
 	if err := sm.RecordContextSwitch(currentContext, contextName); err != nil {
-		slog.Warn("Failed to save last context", "error", err)
+		slog.Warn("Failed to record context switch", "error", err)
 	}
 
 	// Write env-update file so the shell function can source the new values.
