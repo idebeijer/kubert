@@ -23,6 +23,7 @@ var errLockBroken = errors.New("file lock is in an unknown state after a failed 
 type State struct {
 	Contexts               map[string]ContextInfo `json:"contexts"`
 	LastContext            string                 `json:"last_context,omitempty"`
+	PreviousContext        string                 `json:"previous_context,omitempty"`
 	InPlaceSwitchWarnCount int                    `json:"in_place_switch_warn_count,omitempty"`
 }
 
