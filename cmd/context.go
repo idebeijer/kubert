@@ -37,6 +37,7 @@ type ContextOptions struct {
 	ShellLauncher  func(kubeconfigPath, originalPath, contextName string, cfg config.Config) error
 	TempFileWriter func(kubeconfigPath, contextName, namespace string) (*os.File, func(), error)
 	InPlaceWriter  func(kubeconfigPath, contextName, namespace, targetPath string) error
+	CurrentContext func() string
 }
 
 func NewContextOptions() *ContextOptions {
@@ -58,6 +59,7 @@ func NewContextOptions() *ContextOptions {
 		},
 		TempFileWriter: createTempKubeconfigFile,
 		InPlaceWriter:  writeContextToExistingFile,
+		CurrentContext: activeShellContext,
 	}
 }
 
@@ -126,7 +128,9 @@ func (o *ContextOptions) Run() error {
 	contextNames := getContextNames(contexts)
 	sort.Strings(contextNames)
 
-	selectedContextName, err := o.selectContextName(contextNames, sm)
+	currentContext := o.currentContext()
+
+	selectedContextName, err := o.selectContextName(contextNames, sm, currentContext)
 	if err != nil {
 		return err
 	}
@@ -140,7 +144,7 @@ func (o *ContextOptions) Run() error {
 	}
 
 	if os.Getenv(kubert.ShellActiveEnvVar) == "1" && !o.Nested {
-		return o.switchContextInPlace(sm, selectedContextName, selectedContext)
+		return o.switchContextInPlace(sm, currentContext, selectedContextName, selectedContext)
 	}
 
 	contextInState, _ := sm.ContextInfo(selectedContextName)
@@ -152,8 +156,8 @@ func (o *ContextOptions) Run() error {
 
 	slog.Debug("Created a new kubeconfig with the specified context", "tempKubeconfig", tempKubeconfig.Name())
 
-	if err := sm.SetLastContext(selectedContextName); err != nil {
-		slog.Warn("Failed to save last context", "error", err)
+	if err := sm.RecordContextSwitch(currentContext, selectedContextName); err != nil {
+		slog.Warn("Failed to record context switch", "error", err)
 	}
 
 	return o.ShellLauncher(tempKubeconfig.Name(), selectedContext.FilePath, selectedContextName, o.Config)
@@ -175,7 +179,7 @@ func validateManagedKubeconfigPath(path string) error {
 	return nil
 }
 
-func (o *ContextOptions) switchContextInPlace(sm *state.Manager, contextName string, ctx kubeconfig.Context) error {
+func (o *ContextOptions) switchContextInPlace(sm *state.Manager, currentContext, contextName string, ctx kubeconfig.Context) error {
 	existingKubeconfigPath := os.Getenv(kubert.ShellKubeconfigEnvVar)
 	if existingKubeconfigPath == "" {
 		return fmt.Errorf("KUBERT_SHELL_KUBECONFIG not set; cannot switch context in-place")
@@ -230,8 +234,8 @@ func (o *ContextOptions) switchContextInPlace(sm *state.Manager, contextName str
 		return fmt.Errorf("failed to update kubeconfig: %w", err)
 	}
 
-	if err := sm.SetLastContext(contextName); err != nil {
-		slog.Warn("Failed to save last context", "error", err)
+	if err := sm.RecordContextSwitch(currentContext, contextName); err != nil {
+		slog.Warn("Failed to record context switch", "error", err)
 	}
 
 	// Write env-update file so the shell function can source the new values.
@@ -257,17 +261,38 @@ func (o *ContextOptions) switchContextInPlace(sm *state.Manager, contextName str
 	return nil
 }
 
-func (o *ContextOptions) selectContextName(contextNames []string, sm *state.Manager) (string, error) {
+func (o *ContextOptions) currentContext() string {
+	if o.CurrentContext != nil {
+		return o.CurrentContext()
+	}
+	return activeShellContext()
+}
+
+func activeShellContext() string {
+	if os.Getenv(kubert.ShellActiveEnvVar) != "1" {
+		return ""
+	}
+	kubeconfigPath := os.Getenv(kubert.ShellKubeconfigEnvVar)
+	if kubeconfigPath != "" {
+		cfg, err := clientcmd.LoadFromFile(kubeconfigPath)
+		if err == nil && cfg.CurrentContext != "" {
+			return cfg.CurrentContext
+		}
+	}
+	return os.Getenv(kubert.ShellContextEnvVar)
+}
+
+func (o *ContextOptions) selectContextName(contextNames []string, sm *state.Manager, currentContext string) (string, error) {
 	if len(o.Args) > 0 {
 		if o.Args[0] != "-" {
 			return o.Args[0], nil
 		}
 
-		lastContext, exists := sm.GetLastContext()
+		previousContext, exists := sm.PreviousContext(currentContext)
 		if !exists {
 			return "", fmt.Errorf("no previous context found")
 		}
-		return lastContext, nil
+		return previousContext, nil
 	}
 
 	if !o.IsInteractive() {

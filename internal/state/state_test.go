@@ -748,3 +748,95 @@ func TestManager_RefusesWorkAfterFailedUnlock(t *testing.T) {
 		}
 	}
 }
+
+func TestManager_ContextHistory(t *testing.T) {
+	t.Run("empty state has no previous context", func(t *testing.T) {
+		manager, tempDir := setupTestManager(t)
+		defer cleanupTestManager(tempDir)
+
+		if got, ok := manager.PreviousContext(""); ok || got != "" {
+			t.Errorf("PreviousContext(\"\") = (%q, %v), want (\"\", false)", got, ok)
+		}
+	})
+
+	t.Run("single context re-enters from outside shell but not from itself", func(t *testing.T) {
+		manager, tempDir := setupTestManager(t)
+		defer cleanupTestManager(tempDir)
+
+		if err := manager.RecordContextSwitch("", "alpha"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, ok := manager.PreviousContext(""); !ok || got != "alpha" {
+			t.Errorf("PreviousContext(\"\") = (%q, %v), want (\"alpha\", true)", got, ok)
+		}
+		if got, ok := manager.PreviousContext("alpha"); ok || got != "" {
+			t.Errorf("PreviousContext(\"alpha\") = (%q, %v), want (\"\", false)", got, ok)
+		}
+	})
+
+	t.Run("toggle between two contexts and persist", func(t *testing.T) {
+		manager, tempDir := setupTestManager(t)
+		defer cleanupTestManager(tempDir)
+
+		if err := manager.RecordContextSwitch("", "alpha"); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.RecordContextSwitch("alpha", "beta"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, ok := manager.PreviousContext("beta"); !ok || got != "alpha" {
+			t.Errorf("PreviousContext(\"beta\") = (%q, %v), want (\"alpha\", true)", got, ok)
+		}
+		if got, ok := manager.PreviousContext(""); !ok || got != "beta" {
+			t.Errorf("PreviousContext(\"\") = (%q, %v), want (\"beta\", true)", got, ok)
+		}
+
+		if err := manager.RecordContextSwitch("beta", "beta"); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := manager.PreviousContext("beta"); !ok || got != "alpha" {
+			t.Errorf("after re-select, PreviousContext(\"beta\") = (%q, %v), want (\"alpha\", true)", got, ok)
+		}
+
+		if err := manager.RecordContextSwitch("beta", "alpha"); err != nil {
+			t.Fatal(err)
+		}
+
+		reloaded, err := NewManager()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := reloaded.PreviousContext("alpha"); !ok || got != "beta" {
+			t.Errorf("after reload, PreviousContext(\"alpha\") = (%q, %v), want (\"beta\", true)", got, ok)
+		}
+	})
+
+	t.Run("switching from an older shell remembers the context it left", func(t *testing.T) {
+		manager, tempDir := setupTestManager(t)
+		defer cleanupTestManager(tempDir)
+
+		if err := manager.RecordContextSwitch("", "alpha"); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.RecordContextSwitch("", "beta"); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.RecordContextSwitch("", "gamma"); err != nil {
+			t.Fatal(err)
+		}
+
+		target, ok := manager.PreviousContext("alpha")
+		if !ok || target != "gamma" {
+			t.Fatalf("PreviousContext(\"alpha\") = (%q, %v), want (\"gamma\", true)", target, ok)
+		}
+		if err := manager.RecordContextSwitch("alpha", target); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, ok := manager.PreviousContext("gamma"); !ok || got != "alpha" {
+			t.Errorf("PreviousContext(\"gamma\") = (%q, %v), want (\"alpha\", true)", got, ok)
+		}
+	})
+}

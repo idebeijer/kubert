@@ -21,9 +21,15 @@ const (
 var errLockBroken = errors.New("file lock is in an unknown state after a failed release; rerun the command")
 
 type State struct {
-	Contexts               map[string]ContextInfo `json:"contexts"`
-	LastContext            string                 `json:"last_context,omitempty"`
-	InPlaceSwitchWarnCount int                    `json:"in_place_switch_warn_count,omitempty"`
+	Contexts map[string]ContextInfo `json:"contexts"`
+	// LastContext is the context most recently switched to, by any shell.
+	// It is what `kubert ctx -` re-enters from a plain terminal.
+	LastContext string `json:"last_context,omitempty"`
+	// PreviousContext is the context that was active before the switch to
+	// LastContext. Inside a shell already on LastContext, `kubert ctx -`
+	// toggles back to it.
+	PreviousContext        string `json:"previous_context,omitempty"`
+	InPlaceSwitchWarnCount int    `json:"in_place_switch_warn_count,omitempty"`
 }
 
 // Manager holds the state file's contents in memory. Mutations reload under the
