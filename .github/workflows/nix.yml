@@ -1,0 +1,115 @@
+name: Nix
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths: &nix-paths
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "flake.nix"
+      - "flake.lock"
+      - "nix/**"
+      - ".github/workflows/nix.yml"
+  pull_request:
+    branches: ["main"]
+    paths: *nix-paths
+
+permissions: {}
+
+jobs:
+  # Runs PR code, so read-only. Fails on a stale vendorHash and passes the new one on.
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      vendor-hash: ${{ steps.build.outputs.vendor-hash }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Check vendorHash
+        id: hash
+        run: |
+          if nix build .#kubert.goModules --no-link 2>build.log; then
+            echo "vendorHash is up to date"
+            exit 0
+          fi
+          hash=$(grep -oE 'got: +sha256-[A-Za-z0-9+/]{43}=' build.log | awk '{print $2}' || true)
+          if [ -z "$hash" ]; then
+            cat build.log
+            exit 1
+          fi
+          sed -i -E "s|vendorHash = \"sha256-[A-Za-z0-9+/]{43}=\";|vendorHash = \"$hash\";|" nix/package.nix
+          echo "vendor-hash=$hash" >>"$GITHUB_OUTPUT"
+
+      - name: Build
+        id: build
+        env:
+          HASH: ${{ steps.hash.outputs.vendor-hash }}
+        run: |
+          nix build -L --no-link
+          echo "vendor-hash=$HASH" >>"$GITHUB_OUTPUT"
+
+      - name: Fail on a stale vendorHash
+        if: steps.hash.outputs.vendor-hash != ''
+        env:
+          HASH: ${{ steps.hash.outputs.vendor-hash }}
+          DEPENDABOT: ${{ github.actor == 'dependabot[bot]' }}
+        run: |
+          if [ "$DEPENDABOT" = true ]; then
+            echo "::error file=nix/package.nix::vendorHash is out of date; the update-vendor-hash job commits $HASH to this PR"
+          else
+            echo "::error file=nix/package.nix::vendorHash is out of date. Set it to: $HASH"
+          fi
+          exit 1
+
+  # Has write access, so it never runs PR code; it only edits vendorHash.
+  update-vendor-hash:
+    needs: build
+    if: >-
+      !cancelled()
+      && needs.build.outputs.vendor-hash != ''
+      && github.event_name == 'pull_request'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      HAS_APP: ${{ secrets.CI_APP_CLIENT_ID != '' && secrets.CI_APP_PRIVATE_KEY != '' }}
+    steps:
+      # App token so required checks start on our push; GITHUB_TOKEN pushes need approval.
+      - name: Create GitHub App token
+        id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ steps.app-token.outputs.token || github.token }}
+
+      - name: Commit vendorHash
+        env:
+          HASH: ${{ needs.build.outputs.vendor-hash }}
+        run: |
+          if ! [[ "$HASH" =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "::error::unexpected hash: $HASH"
+            exit 1
+          fi
+          sed -i -E "s|vendorHash = \"sha256-[A-Za-z0-9+/]{43}=\";|vendorHash = \"$HASH\";|" nix/package.nix
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # [dependabot skip] keeps Dependabot rebasing after our push.
+          git commit -am "chore(nix): update vendorHash [dependabot skip]"
+          git push
