@@ -45,6 +45,10 @@ If you modify CLI commands or add examples, please regenerate the documentation 
 make docs
 ```
 
+5. **Update the Nix vendorHash**
+
+If you change `go.mod` or `go.sum`, the Nix check fails and prints the new `vendorHash`. Copy it into [nix/package.nix](nix/package.nix). Dependabot PRs get this commit automatically. With Nix installed, `nix build` shows the same hash locally.
+
 ## Commit Messages
 
 We use [Conventional Commits](https://gist.github.com/qoomon/5dfcdf8eec66a051ecd85625518cfd13) for our commit messages. Since we squash commits upon merging, the individual commits in your Pull Request do not necessarily need to follow this convention, but the **PR title** should.
