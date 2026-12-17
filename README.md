@@ -54,6 +54,20 @@ curl -fsSL https://raw.githubusercontent.com/idebeijer/kubert/main/scripts/insta
 yay -S kubert-bin
 ```
 
+### Nix
+
+The repository is a flake that builds kubert from `main`, with shell completions included.
+
+```sh
+# Run without installing
+nix run github:idebeijer/kubert
+
+# Install into your profile
+nix profile add github:idebeijer/kubert
+```
+
+In a flake, add `github:idebeijer/kubert` as an input and use `packages.${system}.default` or `overlays.default`.
+
 ### Linux Packages (.deb, .rpm, .apk)
 
 Pre-built packages are available on the [GitHub Releases](https://github.com/idebeijer/kubert/releases/latest) page.
